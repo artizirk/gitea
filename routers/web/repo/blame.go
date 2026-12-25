@@ -127,6 +127,26 @@ func performBlame(ctx *context.Context, bypassBlameIgnore bool) (*blameResult, e
 	file := ctx.Repo.TreePath
 	objectFormat := ctx.Repo.GetObjectFormat()
 
+	cacheKey, canCache := resolveBlameCacheKey(ctx, gitRepo, commit, file, bypassBlameIgnore)
+	if canCache {
+		if cached, ok := globalBlameCache.get(cacheKey); ok {
+			return cached, nil
+		}
+	}
+
+	release, err := acquireBlameSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	// Re-check cache after waiting on the concurrency semaphore.
+	if canCache {
+		if cached, ok := globalBlameCache.get(cacheKey); ok {
+			return cached, nil
+		}
+	}
+
 	blameReader, err := git.CreateBlameReader(ctx, objectFormat, repo, gitRepo, commit, file, bypassBlameIgnore)
 	if err != nil {
 		return nil, err
@@ -154,9 +174,18 @@ func performBlame(ctx *context.Context, bypassBlameIgnore bool) (*blameResult, e
 				return r, errors.Join(err, blameReader.Close())
 			}
 
-			return r, blameReader.Close()
+			if err := blameReader.Close(); err != nil {
+				return r, err
+			}
+			if canCache {
+				globalBlameCache.put(cacheKey, r)
+			}
+			return r, nil
 		}
 		return r, err
+	}
+	if canCache {
+		globalBlameCache.put(cacheKey, r)
 	}
 	return r, nil
 }
