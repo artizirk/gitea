@@ -112,6 +112,7 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 	//	so just keep error logs of those operations.
 	path := gitrepo.UserLocalPath(org.Name)
 	git.EvictCatFilePoolPrefix(path)
+	defer git.EvictCatFilePoolPrefix(path)
 
 	if err := util.RemoveAllWithRetry(path); err != nil {
 		return fmt.Errorf("failed to RemoveAll %s: %w", path, err)

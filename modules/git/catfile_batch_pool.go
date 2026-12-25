@@ -156,9 +156,15 @@ func EvictCatFilePool(repoPath string) {
 	repoPath = filepath.Clean(repoPath)
 	var toClose []*catFileBatchCommunicator
 
+	now := time.Now()
 	globalCatFilePool.mu.Lock()
 	globalCatFilePool.generation++
-	globalCatFilePool.evictedGenByRepo[repoPath] = evictionRecord{gen: globalCatFilePool.generation, at: time.Now()}
+	globalCatFilePool.evictedGenByRepo[repoPath] = evictionRecord{gen: globalCatFilePool.generation, at: now}
+	for path, rec := range globalCatFilePool.evictedGenByRepo {
+		if now.Sub(rec.at) >= catFilePoolMaxAge {
+			delete(globalCatFilePool.evictedGenByRepo, path)
+		}
+	}
 	for elems := globalCatFilePool.byRepo[repoPath]; len(elems) > 0; elems = globalCatFilePool.byRepo[repoPath] {
 		if e := globalCatFilePool.removeElemLocked(elems[0]); e != nil {
 			toClose = append(toClose, e.batch)

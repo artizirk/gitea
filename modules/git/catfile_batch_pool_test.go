@@ -192,10 +192,15 @@ func TestCatFileBatchPoolEmptyTreeNoHang(t *testing.T) {
 	batch, err := NewBatch(t.Context(), repo, nil)
 	require.NoError(t, err)
 	// Empty tree SHA-1: 4b825dc642cb6eb9a060e54bf8d69288fbee4904 (size 0 + trailing LF).
-	info, rd, err := batch.QueryContent("4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+	// Consume the LF directly from the underlying respReader so countingBufferedReader still sees
+	// remaining == 1 with Buffered() == 0, reproducing the former blocking Peek(1) hang on Close().
+	info, _, err := batch.QueryContent("4b825dc642cb6eb9a060e54bf8d69288fbee4904")
 	require.NoError(t, err)
 	assert.Zero(t, info.Size)
-	_, err = rd.Discard(1)
+	cmd, ok := batch.(*catFileBatchCommand)
+	require.True(t, ok)
+	_, err = cmd.batch.respReader.Discard(1)
 	require.NoError(t, err)
+	assert.Zero(t, cmd.batch.respReader.Buffered())
 	batch.Close()
 }

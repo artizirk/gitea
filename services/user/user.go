@@ -279,6 +279,7 @@ func DeleteUser(ctx context.Context, u *user_model.User, purge bool) error {
 	// Note: There are something just cannot be roll back, so just keep error logs of those operations.
 	path := gitrepo.UserLocalPath(u.Name)
 	git.EvictCatFilePoolPrefix(path)
+	defer git.EvictCatFilePoolPrefix(path)
 	if err := util.RemoveAllWithRetry(path); err != nil {
 		err = fmt.Errorf("failed to RemoveAll %s: %w", path, err)
 		_ = system_model.CreateNotice(ctx, system_model.NoticeTask, fmt.Sprintf("delete user '%s': %v", u.Name, err))
