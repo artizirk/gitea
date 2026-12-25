@@ -486,6 +486,11 @@ func Home(ctx *context.Context) {
 
 	if isTreePathRoot {
 		prepareFuncs = append(prepareFuncs,
+			func(ctx *context.Context) {
+				if err := ctx.LoadRepoCommitsCount(); err != nil {
+					ctx.ServerErrorAuto(err)
+				}
+			},
 			checkOutdatedBranch,
 			prepareUpstreamDivergingInfo,
 			prepareHomeSidebarLicenses,

@@ -44,6 +44,10 @@ const (
 
 // RefCommits render commits page
 func RefCommits(ctx *context.Context) {
+	if err := ctx.LoadRepoCommitsCount(); err != nil {
+		ctx.ServerErrorAuto(err)
+		return
+	}
 	switch {
 	case len(ctx.Repo.TreePath) == 0:
 		Commits(ctx)

@@ -1009,7 +1009,7 @@ func RepoRefByType(detectRefType git.RefType) func(*Context) {
 		reqPath := ctx.PathParam("*")
 		if reqPath == "" {
 			refShortName = ctx.Repo.Repository.DefaultBranch
-			if !git.IsBranchExist(ctx, ctx.Repo.Repository, refShortName) {
+			if !ctx.Repo.GitRepo.IsBranchExist(ctx, refShortName) {
 				brs, _, err := ctx.Repo.GitRepo.GetBranchNames(ctx, 0, 1)
 				if err == nil && len(brs) != 0 {
 					refShortName = brs[0]
@@ -1046,7 +1046,7 @@ func RepoRefByType(detectRefType git.RefType) func(*Context) {
 				return
 			}
 
-			if refType == git.RefTypeBranch && git.IsBranchExist(ctx, ctx.Repo.Repository, refShortName) {
+			if refType == git.RefTypeBranch && ctx.Repo.GitRepo.IsBranchExist(ctx, refShortName) {
 				ctx.Repo.BranchName = refShortName
 				ctx.Repo.RefFullName = git.RefNameFromBranch(refShortName)
 
@@ -1056,7 +1056,7 @@ func RepoRefByType(detectRefType git.RefType) func(*Context) {
 					return
 				}
 				ctx.Repo.CommitID = ctx.Repo.Commit.ID.String()
-			} else if refType == git.RefTypeTag && git.IsTagExist(ctx, ctx.Repo.Repository, refShortName) {
+			} else if refType == git.RefTypeTag && ctx.Repo.GitRepo.IsTagExist(ctx, refShortName) {
 				ctx.Repo.RefFullName = git.RefNameFromTag(refShortName)
 
 				ctx.Repo.Commit, err = ctx.Repo.GitRepo.GetTagCommit(ctx, refShortName)
@@ -1119,23 +1119,30 @@ func RepoRefByType(detectRefType git.RefType) func(*Context) {
 		ctx.Data["CommitID"] = ctx.Repo.CommitID
 
 		ctx.Data["CanCreateBranch"] = ctx.Repo.CanCreateBranch() // only used by the branch selector dropdown: AllowCreateNewRef
+	}
+}
 
-		ctx.Repo.CommitsCount, err = git.GetCommitsCountCache(ctx, ctx.Repo.Repository, ctx.Repo.Commit)
-		if err != nil {
-			ctx.ServerErrorAuto(err)
-			return
-		}
-		if ctx.Repo.RefFullName.IsTag() {
-			rel, err := repo_model.GetRelease(ctx, ctx.Repo.Repository.ID, ctx.Repo.RefFullName.TagName())
-			if err == nil && rel.NumCommits <= 0 {
-				rel.NumCommits = ctx.Repo.CommitsCount
-				if err := repo_model.UpdateReleaseNumCommits(ctx, rel); err != nil {
-					log.Error("UpdateReleaseNumCommits", err)
-				}
+// LoadRepoCommitsCount loads the commit count for the current repo ref when a page displays it.
+func (ctx *Context) LoadRepoCommitsCount() error {
+	if ctx.Repo.Commit == nil {
+		return nil
+	}
+	commitsCount, err := git.GetCommitsCountCache(ctx, ctx.Repo.Repository, ctx.Repo.Commit)
+	if err != nil {
+		return err
+	}
+	ctx.Repo.CommitsCount = commitsCount
+	if ctx.Repo.RefFullName.IsTag() {
+		rel, err := repo_model.GetRelease(ctx, ctx.Repo.Repository.ID, ctx.Repo.RefFullName.TagName())
+		if err == nil && rel.NumCommits <= 0 {
+			rel.NumCommits = ctx.Repo.CommitsCount
+			if err := repo_model.UpdateReleaseNumCommits(ctx, rel); err != nil {
+				log.Error("UpdateReleaseNumCommits", err)
 			}
 		}
-		ctx.Data["CommitsCount"] = ctx.Repo.CommitsCount
 	}
+	ctx.Data["CommitsCount"] = ctx.Repo.CommitsCount
+	return nil
 }
 
 // GitHookService checks if repository Git hooks service has been enabled.
