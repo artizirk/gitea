@@ -71,6 +71,11 @@ func OpenRepository(catFileBatchCtx context.Context, repo RepositoryFacade) (*Re
 	gitRepo := &Repository{
 		tagCache: newObjectCache[*Tag](), repoFacade: repo, catFileBatchCtx: catFileBatchCtx,
 	}
+	if provider, ok := repo.(interface{ GetObjectFormatName() string }); ok {
+		if name := provider.GetObjectFormatName(); IsValidObjectFormat(name) {
+			gitRepo.objectFormatCache = ObjectFormatFromName(name)
+		}
+	}
 	gitRepo.LastCommitCache = &LastCommitCache{
 		repo:  gitRepo,
 		ttlFn: setting.LastCommitCacheTTLSeconds,

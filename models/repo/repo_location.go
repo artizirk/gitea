@@ -29,6 +29,10 @@ func (repo *Repository) GitRepoManagedID() string {
 	return repoCodeGitRepoManagedID(repo.ID)
 }
 
+func (repo *Repository) GetObjectFormatName() string {
+	return repo.ObjectFormatName
+}
+
 func (repo *Repository) WikiStorageRepo() gitrepo.RepositoryFacade {
 	// The wiki repository should have the same object format as the code repository. TODO: old comment, REALLY? Why?
 	id := "repo-wiki-" + strconv.FormatInt(repo.ID, 10)
