@@ -15,14 +15,21 @@ import (
 // catFileBatchCommand implements the CatFileBatch interface using the "cat-file --batch-command" command
 // ref: https://git-scm.com/docs/git-cat-file#Documentation/git-cat-file.txt---batch-command
 type catFileBatchCommand struct {
-	ctx   context.Context
-	repo  RepositoryFacade
-	env   []string
-	batch *catFileBatchCommunicator
+	ctx     context.Context
+	repo    RepositoryFacade
+	env     []string
+	batch   *catFileBatchCommunicator
+	pooled  bool
+	tainted bool
 }
 
 func (b *catFileBatchCommand) getBatch(callerInfo string) *catFileBatchCommunicator {
 	if b.batch != nil {
+		return b.batch
+	}
+	if len(b.env) == 0 && isPoolableRepo(b.repo) {
+		b.batch = globalCatFilePool.get(b.repo, callerInfo)
+		b.pooled = true
 		return b.batch
 	}
 	b.batch = newCatFileBatch(b.ctx, b.repo, gitcmd.NewCommand("cat-file", "--batch-command").WithEnv(b.env).WithParentCallerInfo(callerInfo))
@@ -40,10 +47,14 @@ func (b *catFileBatchCommand) QueryContent(obj string) (*CatFileObject, Buffered
 	batch := b.getBatch(util.CallerFuncName(1))
 	_, err := batch.reqWriter.Write([]byte("contents " + obj + "\n"))
 	if err != nil {
+		b.tainted = true
 		return nil, nil, err
 	}
 	info, err := catFileBatchParseInfoLine(batch.respReader)
 	if err != nil {
+		if !IsErrNotExist(err) {
+			b.tainted = true
+		}
 		return nil, nil, err
 	}
 	return info, batch.respReader, nil
@@ -56,14 +67,25 @@ func (b *catFileBatchCommand) QueryInfo(obj string) (*CatFileObject, error) {
 	batch := b.getBatch(util.CallerFuncName(1))
 	_, err := batch.reqWriter.Write([]byte("info " + obj + "\n"))
 	if err != nil {
+		b.tainted = true
 		return nil, err
 	}
-	return catFileBatchParseInfoLine(batch.respReader)
+	info, err := catFileBatchParseInfoLine(batch.respReader)
+	if err != nil && !IsErrNotExist(err) {
+		b.tainted = true
+	}
+	return info, err
 }
 
 func (b *catFileBatchCommand) Close() {
 	if b.batch != nil {
-		b.batch.Close()
+		if b.pooled && !b.tainted {
+			globalCatFilePool.put(b.repo, b.batch)
+		} else {
+			b.batch.Close()
+		}
 		b.batch = nil
+		b.pooled = false
+		b.tainted = false
 	}
 }

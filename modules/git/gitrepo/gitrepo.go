@@ -84,6 +84,11 @@ func (r *repositoryUnmanaged) GitRepoLocation() string {
 	return r.loc
 }
 
+func IsUnmanaged(repo RepositoryFacade) bool {
+	_, ok := repo.(*repositoryUnmanaged)
+	return ok
+}
+
 // RepositoryUnmanaged returns a RepositoryFacade for a repository that might not be managed by Gitea.
 // If the path is not absolute, then it is relative to setting.RepoRootPath
 // This function is mainly for maintaining the owner's repo when the repo is not managed yet.

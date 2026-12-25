@@ -59,6 +59,10 @@ func (repo *Repository) LogString() string {
 	return repo.repoFacade.LogString()
 }
 
+func (repo *Repository) IsManaged() bool {
+	return !gitrepo.IsUnmanaged(repo.repoFacade)
+}
+
 func OpenRepository(catFileBatchCtx context.Context, repo RepositoryFacade) (*Repository, error) {
 	repoPath := gitrepo.RepoLocalPath(repo)
 	exist, err := util.IsDir(repoPath)
