@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
+	"gitea.dev/modules/cache"
 	"gitea.dev/modules/git"
 	"gitea.dev/modules/git/gitcmd"
 )
@@ -44,12 +46,36 @@ type CheckAttributeOpts struct {
 // CheckAttributes return the attributes of the given filenames and attributes in the given treeish.
 // If treeish is empty, then it will use current working directory, otherwise it will use the provided treeish on the bare repo
 func CheckAttributes(ctx context.Context, gitRepo *git.Repository, treeish string, opts CheckAttributeOpts) (map[string]*Attributes, error) {
-	stdout, _, err := checkAttrCommand(treeish, opts.Filenames, opts.Attributes).
-		WithEnv(append(os.Environ(), "GIT_FLUSH=1")).
-		WithRepo(gitRepo).
-		RunStdBytes(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to run check-attr: %w", err)
+	var stdout []byte
+	var err error
+	if gitRepo.IsManaged() && len(opts.Filenames) > 0 && len(opts.Filenames) <= 8 && isFullCommitHash(treeish) && cache.GetCache() != nil {
+		cacheKey := cache.SafeCacheKey(
+			"git-check-attr:"+gitRepo.GitRepoManagedID()+":"+treeish+":"+strings.Join(opts.Attributes, ","),
+			strings.Join(opts.Filenames, "\x00"),
+		)
+		var cached string
+		cached, err = cache.GetString(cacheKey, func() (string, error) {
+			out, _, runErr := checkAttrCommand(treeish, opts.Filenames, opts.Attributes).
+				WithEnv(append(os.Environ(), "GIT_FLUSH=1")).
+				WithRepo(gitRepo).
+				RunStdBytes(ctx)
+			if runErr != nil {
+				return "", fmt.Errorf("failed to run check-attr: %w", runErr)
+			}
+			return string(out), nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		stdout = []byte(cached)
+	} else {
+		stdout, _, err = checkAttrCommand(treeish, opts.Filenames, opts.Attributes).
+			WithEnv(append(os.Environ(), "GIT_FLUSH=1")).
+			WithRepo(gitRepo).
+			RunStdBytes(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to run check-attr: %w", err)
+		}
 	}
 
 	fields := bytes.Split(stdout, []byte{'\000'})
@@ -71,4 +97,17 @@ func CheckAttributes(ctx context.Context, gitRepo *git.Repository, treeish strin
 	}
 
 	return attributesMap, nil
+}
+
+func isFullCommitHash(s string) bool {
+	if len(s) != git.Sha1ObjectFormat.FullLength() && len(s) != git.Sha256ObjectFormat.FullLength() {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
