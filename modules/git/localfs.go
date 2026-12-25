@@ -22,24 +22,31 @@ func IsRepositoryExist(ctx context.Context, repo RepositoryFacade) (bool, error)
 // DeleteRepository deletes the repository directory from the disk, it will return
 // nil if the repository does not exist.
 func DeleteRepository(ctx context.Context, repo RepositoryFacade) error {
-	return util.RemoveAllWithRetry(gitrepo.RepoLocalPath(repo))
+	repoPath := gitrepo.RepoLocalPath(repo)
+	EvictCatFilePool(repoPath)
+	return util.RemoveAllWithRetry(repoPath)
 }
 
 // RenameRepository renames a repository's name on disk
 func RenameRepository(ctx context.Context, repo, newRepo RepositoryFacade) error {
+	srcDir := gitrepo.RepoLocalPath(repo)
 	dstDir := gitrepo.RepoLocalPath(newRepo)
+	EvictCatFilePool(srcDir)
+	EvictCatFilePool(dstDir)
 	if err := os.MkdirAll(filepath.Dir(dstDir), os.ModePerm); err != nil {
 		return fmt.Errorf("Failed to create dir %s: %w", filepath.Dir(dstDir), err)
 	}
 
-	if err := util.RenameWithRetry(gitrepo.RepoLocalPath(repo), dstDir); err != nil {
+	if err := util.RenameWithRetry(srcDir, dstDir); err != nil {
 		return fmt.Errorf("rename repository directory: %w", err)
 	}
 	return nil
 }
 
 func InitRepository(ctx context.Context, repo RepositoryFacade, objectFormatName, initialBranch string) error {
-	return InitRepositoryLocal(ctx, gitrepo.RepoLocalPath(repo), true, objectFormatName, initialBranch)
+	repoPath := gitrepo.RepoLocalPath(repo)
+	EvictCatFilePool(repoPath)
+	return InitRepositoryLocal(ctx, repoPath, true, objectFormatName, initialBranch)
 }
 
 func IsRepoFileExist(ctx context.Context, repo RepositoryFacade, relativeFilePath string) (bool, error) {

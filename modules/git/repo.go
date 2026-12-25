@@ -100,14 +100,22 @@ func OpenRepositoryLocal(catFileBatchCtx context.Context, localPath string) (_ *
 	return OpenRepository(catFileBatchCtx, gitrepo.RepositoryUnmanaged(localPath))
 }
 
-func (repo *Repository) closeInternal() {
+func (repo *Repository) closeInternal(discard bool) {
 	repo.LastCommitCache = nil
 	repo.tagCache = nil
 
 	repo.mu.Lock()
 	defer repo.mu.Unlock()
 	if repo.catFileBatchCloser != nil {
-		repo.catFileBatchCloser.Close()
+		if discard {
+			if cmd, ok := repo.catFileBatchCloser.(*catFileBatchCommand); ok {
+				cmd.discard()
+			} else {
+				repo.catFileBatchCloser.Close()
+			}
+		} else {
+			repo.catFileBatchCloser.Close()
+		}
 		repo.catFileBatchCloser = nil
 		repo.catFileBatchInUse = false
 	}
@@ -119,14 +127,16 @@ func (repo *Repository) Close() error {
 		return nil
 	}
 	if !repo.closeHijacked {
-		repo.closeInternal()
+		repo.closeInternal(false)
 	}
 	return nil
 }
 
 func (repo *Repository) hijackClose() func() {
 	repo.closeHijacked = true
-	return repo.closeInternal
+	return func() {
+		repo.closeInternal(false)
+	}
 }
 
 // MustClose is used to make sure the repository is closed and its processes are released.
@@ -135,7 +145,8 @@ func (repo *Repository) MustClose() {
 	if repo == nil {
 		return
 	}
-	repo.closeInternal()
+	repo.closeInternal(true)
+	EvictCatFilePool(gitrepo.RepoLocalPath(repo))
 }
 
 // IsRepoURLAccessible checks if given repository URL is accessible.

@@ -47,9 +47,9 @@ func SyncRepoBranches(ctx context.Context, repoID, doerID int64) (int64, error) 
 }
 
 func SyncRepoBranchesWithRepo(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, doerID int64) (int64, []*SyncResult, error) {
-	objFmt, err := gitRepo.GetObjectFormat(ctx)
+	objFmt, err := gitRepo.DetectObjectFormat(ctx)
 	if err != nil {
-		return 0, nil, fmt.Errorf("GetObjectFormat: %w", err)
+		return 0, nil, fmt.Errorf("DetectObjectFormat: %w", err)
 	}
 	if objFmt.Name() != repo.ObjectFormatName {
 		repo.ObjectFormatName = objFmt.Name()

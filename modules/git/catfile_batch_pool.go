@@ -6,6 +6,9 @@ package git
 import (
 	"container/list"
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,24 +20,32 @@ const (
 	catFilePoolMaxTotal   = 64
 	catFilePoolMaxPerRepo = 4
 	catFilePoolIdleTTL    = 30 * time.Second
+	catFilePoolMaxAge     = 5 * time.Minute
 )
 
 type pooledCatFileEntry struct {
-	repoPath string
-	batch    *catFileBatchCommunicator
-	lastUsed time.Time
+	repoPath   string
+	dirInfo    os.FileInfo
+	batch      *catFileBatchCommunicator
+	createdAt  time.Time
+	lastUsed   time.Time
+	generation uint64
 }
 
 type catFileBatchPool struct {
-	mu           sync.Mutex
-	lru          *list.List // front = most recently used
-	byRepo       map[string][]*list.Element
-	reaperActive bool
+	mu               sync.Mutex
+	lru              *list.List // front = most recently used
+	byRepo           map[string][]*list.Element
+	generation       uint64
+	evictedGenByRepo map[string]uint64
+	globalEvictedGen uint64
+	reaperActive     bool
 }
 
 var globalCatFilePool = &catFileBatchPool{
-	lru:    list.New(),
-	byRepo: make(map[string][]*list.Element),
+	lru:              list.New(),
+	byRepo:           make(map[string][]*list.Element),
+	evictedGenByRepo: make(map[string]uint64),
 }
 
 func isPoolableRepo(repo RepositoryFacade) bool {
@@ -44,60 +55,139 @@ func isPoolableRepo(repo RepositoryFacade) bool {
 	return !gitrepo.IsUnmanaged(repo)
 }
 
-func (p *catFileBatchPool) get(repo RepositoryFacade, callerInfo string) *catFileBatchCommunicator {
-	repoPath := gitrepo.RepoLocalPath(repo)
+func (p *catFileBatchPool) get(repo RepositoryFacade, callerInfo string) (*catFileBatchCommunicator, os.FileInfo, time.Time, uint64) {
+	repoPath := filepath.Clean(gitrepo.RepoLocalPath(repo))
+	curInfo, statErr := os.Stat(repoPath)
+	now := time.Now()
 
 	p.mu.Lock()
 	for elems := p.byRepo[repoPath]; len(elems) > 0; elems = p.byRepo[repoPath] {
 		elem := elems[len(elems)-1]
 		entry := p.removeElemLocked(elem)
-		if entry.batch.isAlive() {
+		if entry == nil {
+			continue
+		}
+		valid := statErr == nil &&
+			entry.dirInfo != nil &&
+			os.SameFile(entry.dirInfo, curInfo) &&
+			entry.batch.isAlive() &&
+			now.Sub(entry.createdAt) < catFilePoolMaxAge
+		if valid {
+			gen := p.generation
 			p.mu.Unlock()
-			return entry.batch
+			return entry.batch, entry.dirInfo, entry.createdAt, gen
 		}
 		p.mu.Unlock()
 		entry.batch.Close()
 		p.mu.Lock()
 	}
+	gen := p.generation
 	p.mu.Unlock()
 
 	// Pooled processes outlive individual HTTP requests, so bind them to context.Background().
-	return newCatFileBatch(context.Background(), repo, gitcmd.NewCommand("cat-file", "--batch-command").WithParentCallerInfo(callerInfo))
+	batch := newCatFileBatch(context.Background(), repo, gitcmd.NewCommand("cat-file", "--batch-command").WithParentCallerInfo(callerInfo))
+	return batch, curInfo, now, gen
 }
 
-func (p *catFileBatchPool) put(repo RepositoryFacade, batch *catFileBatchCommunicator) {
-	if batch == nil || !batch.isAlive() || !batch.isClean() {
+func (p *catFileBatchPool) put(repo RepositoryFacade, batch *catFileBatchCommunicator, dirInfo os.FileInfo, createdAt time.Time, checkoutGen uint64) {
+	if batch == nil || dirInfo == nil || !batch.isAlive() || time.Since(createdAt) >= catFilePoolMaxAge || batch.respReader.Buffered() != 0 {
 		if batch != nil {
 			batch.Close()
 		}
 		return
 	}
 
-	repoPath := gitrepo.RepoLocalPath(repo)
+	repoPath := filepath.Clean(gitrepo.RepoLocalPath(repo))
+	curInfo, err := os.Stat(repoPath)
+	if err != nil || !os.SameFile(dirInfo, curInfo) {
+		batch.Close()
+		return
+	}
+
 	var toClose []*catFileBatchCommunicator
 
 	p.mu.Lock()
+	if checkoutGen < p.globalEvictedGen || checkoutGen < p.evictedGenByRepo[repoPath] {
+		p.mu.Unlock()
+		batch.Close()
+		return
+	}
+
 	entry := &pooledCatFileEntry{
-		repoPath: repoPath,
-		batch:    batch,
-		lastUsed: time.Now(),
+		repoPath:   repoPath,
+		dirInfo:    dirInfo,
+		batch:      batch,
+		createdAt:  createdAt,
+		lastUsed:   time.Now(),
+		generation: checkoutGen,
 	}
 	elem := p.lru.PushFront(entry)
 	p.byRepo[repoPath] = append(p.byRepo[repoPath], elem)
 
 	for len(p.byRepo[repoPath]) > catFilePoolMaxPerRepo {
 		oldest := p.byRepo[repoPath][0]
-		toClose = append(toClose, p.removeElemLocked(oldest).batch)
+		if e := p.removeElemLocked(oldest); e != nil {
+			toClose = append(toClose, e.batch)
+		}
 	}
 	for p.lru.Len() > catFilePoolMaxTotal {
 		oldest := p.lru.Back()
-		toClose = append(toClose, p.removeElemLocked(oldest).batch)
+		if e := p.removeElemLocked(oldest); e != nil {
+			toClose = append(toClose, e.batch)
+		}
 	}
 	if !p.reaperActive {
 		p.reaperActive = true
 		go p.reapLoop()
 	}
 	p.mu.Unlock()
+
+	for _, b := range toClose {
+		b.Close()
+	}
+}
+
+// EvictCatFilePool closes all idle pooled cat-file processes for repoPath and prevents
+// any currently checked-out processes for that path from returning to the pool.
+func EvictCatFilePool(repoPath string) {
+	repoPath = filepath.Clean(repoPath)
+	var toClose []*catFileBatchCommunicator
+
+	globalCatFilePool.mu.Lock()
+	globalCatFilePool.generation++
+	globalCatFilePool.evictedGenByRepo[repoPath] = globalCatFilePool.generation
+	for elems := globalCatFilePool.byRepo[repoPath]; len(elems) > 0; elems = globalCatFilePool.byRepo[repoPath] {
+		if e := globalCatFilePool.removeElemLocked(elems[0]); e != nil {
+			toClose = append(toClose, e.batch)
+		}
+	}
+	globalCatFilePool.mu.Unlock()
+
+	for _, b := range toClose {
+		b.Close()
+	}
+}
+
+// EvictCatFilePoolPrefix closes all idle pooled cat-file processes whose repo path
+// is equal to or under dirPrefix (e.g., before renaming a user directory).
+func EvictCatFilePoolPrefix(dirPrefix string) {
+	dirPrefix = filepath.Clean(dirPrefix)
+	prefixWithSep := dirPrefix + string(filepath.Separator)
+	var toClose []*catFileBatchCommunicator
+
+	globalCatFilePool.mu.Lock()
+	globalCatFilePool.generation++
+	globalCatFilePool.globalEvictedGen = globalCatFilePool.generation
+	for repoPath := range globalCatFilePool.byRepo {
+		if repoPath == dirPrefix || strings.HasPrefix(repoPath, prefixWithSep) {
+			for elems := globalCatFilePool.byRepo[repoPath]; len(elems) > 0; elems = globalCatFilePool.byRepo[repoPath] {
+				if e := globalCatFilePool.removeElemLocked(elems[0]); e != nil {
+					toClose = append(toClose, e.batch)
+				}
+			}
+		}
+	}
+	globalCatFilePool.mu.Unlock()
 
 	for _, b := range toClose {
 		b.Close()
@@ -137,7 +227,7 @@ func (p *catFileBatchPool) reapLoop() {
 		for elem := p.lru.Back(); elem != nil; {
 			prev := elem.Prev()
 			entry, ok := elem.Value.(*pooledCatFileEntry)
-			if ok && (now.Sub(entry.lastUsed) >= catFilePoolIdleTTL || !entry.batch.isAlive()) {
+			if ok && (now.Sub(entry.lastUsed) >= catFilePoolIdleTTL || now.Sub(entry.createdAt) >= catFilePoolMaxAge || !entry.batch.isAlive()) {
 				p.removeElemLocked(elem)
 				toClose = append(toClose, entry.batch)
 			}
@@ -166,19 +256,4 @@ func (b *catFileBatchCommunicator) isAlive() bool {
 	default:
 		return true
 	}
-}
-
-// isClean verifies no unread object bytes remain in respReader, discarding a single trailing LF if present.
-func (b *catFileBatchCommunicator) isClean() bool {
-	n := b.respReader.Buffered()
-	if n == 0 {
-		return true
-	}
-	if n == 1 {
-		if peek, err := b.respReader.Peek(1); err == nil && peek[0] == '\n' {
-			_, err = b.respReader.Discard(1)
-			return err == nil
-		}
-	}
-	return false
 }

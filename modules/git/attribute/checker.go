@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"gitea.dev/modules/cache"
 	"gitea.dev/modules/git"
 	"gitea.dev/modules/git/gitcmd"
+	"gitea.dev/modules/setting"
 )
 
 func checkAttrCommand(treeish string, filenames, attributes []string) *gitcmd.Command {
@@ -46,35 +48,35 @@ type CheckAttributeOpts struct {
 // CheckAttributes return the attributes of the given filenames and attributes in the given treeish.
 // If treeish is empty, then it will use current working directory, otherwise it will use the provided treeish on the bare repo
 func CheckAttributes(ctx context.Context, gitRepo *git.Repository, treeish string, opts CheckAttributeOpts) (map[string]*Attributes, error) {
-	var stdout []byte
-	var err error
-	if gitRepo.IsManaged() && len(opts.Filenames) > 0 && len(opts.Filenames) <= 8 && isFullCommitHash(treeish) && cache.GetCache() != nil {
-		cacheKey := cache.SafeCacheKey(
-			"git-check-attr:"+gitRepo.GitRepoManagedID()+":"+treeish+":"+strings.Join(opts.Attributes, ","),
-			strings.Join(opts.Filenames, "\x00"),
-		)
-		var cached string
-		cached, err = cache.GetString(cacheKey, func() (string, error) {
-			out, _, runErr := checkAttrCommand(treeish, opts.Filenames, opts.Attributes).
-				WithEnv(append(os.Environ(), "GIT_FLUSH=1")).
-				WithRepo(gitRepo).
-				RunStdBytes(ctx)
-			if runErr != nil {
-				return "", fmt.Errorf("failed to run check-attr: %w", runErr)
-			}
-			return string(out), nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		stdout = []byte(cached)
-	} else {
-		stdout, _, err = checkAttrCommand(treeish, opts.Filenames, opts.Attributes).
+	runCheckAttr := func() ([]byte, error) {
+		out, _, err := checkAttrCommand(treeish, opts.Filenames, opts.Attributes).
 			WithEnv(append(os.Environ(), "GIT_FLUSH=1")).
 			WithRepo(gitRepo).
 			RunStdBytes(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("failed to run check-attr: %w", err)
+		}
+		return out, nil
+	}
+
+	var stdout []byte
+	var err error
+	if cacheKey, ok := buildCheckAttrCacheKey(ctx, gitRepo, treeish, opts); ok {
+		c := cache.GetCache()
+		if cached, found := c.Get(cacheKey); found {
+			stdout = []byte(cached)
+		} else {
+			stdout, err = runCheckAttr()
+			if err != nil {
+				return nil, err
+			}
+			// Best-effort cache write: never fail a successful check-attr on a cache backend error.
+			_ = c.Put(cacheKey, string(stdout), setting.CacheService.TTLSeconds())
+		}
+	} else {
+		stdout, err = runCheckAttr()
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -99,8 +101,39 @@ func CheckAttributes(ctx context.Context, gitRepo *git.Repository, treeish strin
 	return attributesMap, nil
 }
 
-func isFullCommitHash(s string) bool {
-	if len(s) != git.Sha1ObjectFormat.FullLength() && len(s) != git.Sha256ObjectFormat.FullLength() {
+func buildCheckAttrCacheKey(ctx context.Context, gitRepo *git.Repository, treeish string, opts CheckAttributeOpts) (string, bool) {
+	if !gitRepo.IsManaged() || len(opts.Filenames) == 0 || len(opts.Filenames) > 8 || cache.GetCache() == nil {
+		return "", false
+	}
+	objFmt, err := gitRepo.GetObjectFormat(ctx)
+	if err != nil || !isFullHexHash(treeish, objFmt.FullLength()) {
+		return "", false
+	}
+
+	// Keep the SafeCacheKey prefix short for memcached's 250-byte key limit; put variable inputs in the hashed part.
+	var sb strings.Builder
+	sb.WriteString(treeish)
+	sb.WriteByte(':')
+	sb.WriteString(strconv.Itoa(len(opts.Attributes)))
+	for _, a := range opts.Attributes {
+		sb.WriteByte(':')
+		sb.WriteString(strconv.Itoa(len(a)))
+		sb.WriteByte('#')
+		sb.WriteString(a)
+	}
+	sb.WriteByte(':')
+	sb.WriteString(strconv.Itoa(len(opts.Filenames)))
+	for _, f := range opts.Filenames {
+		sb.WriteByte(':')
+		sb.WriteString(strconv.Itoa(len(f)))
+		sb.WriteByte('#')
+		sb.WriteString(f)
+	}
+	return cache.SafeCacheKey("git-check-attr:"+gitRepo.GitRepoManagedID(), sb.String()), true
+}
+
+func isFullHexHash(s string, expectedLen int) bool {
+	if len(s) != expectedLen {
 		return false
 	}
 	for i := range len(s) {

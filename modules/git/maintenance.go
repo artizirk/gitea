@@ -49,10 +49,17 @@ func MaintainRepository(ctx context.Context, repo RepositoryFacade, eager bool) 
 		return nil
 	}
 	if eager || stats.needsFullRepack() {
+		EvictCatFilePool(repoPath)
 		timestampErr := os.WriteFile(filepath.Join(repoPath, fullRepackTimestampFile), nil, 0o644) // before "git gc" runs, so a failing one waits for the next period like in Gitaly
-		return true, errors.Join(timestampErr, run(gitcmd.NewCommand("gc").AddArguments(gitcmd.ToTrustedCmdArgs(setting.Git.GCArgs)...)))
+		err = run(gitcmd.NewCommand("gc").AddArguments(gitcmd.ToTrustedCmdArgs(setting.Git.GCArgs)...))
+		if err == nil {
+			// Full write (without --split) ensures legacy filterless commit-graphs gain changed-path Bloom filters.
+			err = run(gitcmd.NewCommand("commit-graph", "write", "--reachable", "--changed-paths"))
+		}
+		return true, errors.Join(timestampErr, err)
 	}
 	if stats.needsGeometricRepack() {
+		EvictCatFilePool(repoPath)
 		if err = run(gitcmd.NewCommand("repack", "-d", "-l", "--geometric=2", "--write-midx", "--no-write-bitmap-index")); err == nil {
 			err = run(gitcmd.NewCommand("commit-graph", "write", "--reachable", "--changed-paths", "--split"))
 		}

@@ -40,7 +40,11 @@ func (repo *Repository) GetObjectFormat(ctx context.Context) (ObjectFormat, erro
 	if repo.objectFormatCache != nil {
 		return repo.objectFormatCache, nil
 	}
+	return repo.DetectObjectFormat(ctx)
+}
 
+// DetectObjectFormat probes the git repository on disk for its object format and updates the cached value.
+func (repo *Repository) DetectObjectFormat(ctx context.Context) (ObjectFormat, error) {
 	str, err := repo.hashObjectBytes(ctx, nil, false)
 	if err != nil {
 		return nil, err

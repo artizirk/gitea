@@ -148,7 +148,7 @@ func (g *GiteaLocalUploader) CreateRepo(ctx context.Context, repo *base.Reposito
 	}
 
 	// detect object format from git repository and update to database
-	objectFormat, err := g.gitRepo.GetObjectFormat(ctx)
+	objectFormat, err := g.gitRepo.DetectObjectFormat(ctx)
 	if err != nil {
 		return err
 	}
