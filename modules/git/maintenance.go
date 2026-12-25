@@ -54,7 +54,7 @@ func MaintainRepository(ctx context.Context, repo RepositoryFacade, eager bool) 
 	}
 	if stats.needsGeometricRepack() {
 		if err = run(gitcmd.NewCommand("repack", "-d", "-l", "--geometric=2", "--write-midx", "--no-write-bitmap-index")); err == nil {
-			err = run(gitcmd.NewCommand("commit-graph", "write", "--reachable", "--split"))
+			err = run(gitcmd.NewCommand("commit-graph", "write", "--reachable", "--changed-paths", "--split"))
 		}
 	}
 	if stats.needsRefPacking() {
