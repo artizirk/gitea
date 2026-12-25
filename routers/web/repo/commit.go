@@ -239,15 +239,11 @@ func FileHistory(ctx *context.Context) {
 	}
 
 	var commitsCount int64
-	if followRename {
-		// there is no quick method to know the total count when "follow rename"
-		commitsCount = -1
+	if !hasMore && page == 1 {
+		commitsCount = int64(len(commits))
 	} else {
-		commitsCount, err = git.FileCommitsCount(ctx, ctx.Repo.Repository, ctx.Repo.RefFullName.ShortName(), ctx.Repo.TreePath)
-		if err != nil {
-			ctx.ServerErrorAuto(err)
-			return
-		}
+		// Avoid walking the entire file history via rev-list --count just to render a last-page number.
+		commitsCount = -1
 	}
 
 	if len(commits) == 0 {
