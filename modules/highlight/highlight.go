@@ -109,6 +109,19 @@ func RenderCodeSlowGuess(fileName, language, code string) (output template.HTML,
 		return htmlEscape(code), nil, ""
 	}
 
+	if len(code) <= highlightCacheMaxInputBytes {
+		key := makeHighlightCacheKey(fileName, language, code)
+		if cached, cachedLexer, cachedName, ok := globalHighlightCache.get(key); ok {
+			return cached, cachedLexer, cachedName
+		}
+		lexer = detectChromaLexerWithAnalyze(fileName, language, util.UnsafeStringToBytes(code)) // it is also slow
+		lexer = normalizeLexer(lexer)
+		output = RenderCodeByLexer(lexer, code)
+		lexerDisplayName = formatLexerName(lexer.Config().Name)
+		globalHighlightCache.put(key, output, lexer, lexerDisplayName)
+		return output, lexer, lexerDisplayName
+	}
+
 	lexer = detectChromaLexerWithAnalyze(fileName, language, util.UnsafeStringToBytes(code)) // it is also slow
 	lexer = normalizeLexer(lexer)
 	return RenderCodeByLexer(lexer, code), lexer, formatLexerName(lexer.Config().Name)
@@ -198,10 +211,24 @@ func RenderFullFile(fileName, language string, code []byte) ([]template.HTML, st
 	if language == LanguagePlaintext || len(code) > sizeLimit {
 		return renderPlainText(code), formatLexerName(LanguagePlaintext)
 	}
-	lexer := detectChromaLexerWithAnalyze(fileName, language, code)
-	lexer = normalizeLexer(lexer)
-	lexerName := formatLexerName(lexer.Config().Name)
-	rendered := RenderCodeByLexer(lexer, util.UnsafeBytesToString(code))
+	var rendered template.HTML
+	var lexerName string
+	codeStr := util.UnsafeBytesToString(code)
+	if len(code) <= highlightCacheMaxInputBytes {
+		key := makeHighlightCacheKey(fileName, language, codeStr)
+		if cached, _, cachedName, ok := globalHighlightCache.get(key); ok {
+			rendered, lexerName = cached, cachedName
+		} else {
+			lexer := normalizeLexer(detectChromaLexerWithAnalyze(fileName, language, code))
+			lexerName = formatLexerName(lexer.Config().Name)
+			rendered = RenderCodeByLexer(lexer, codeStr)
+			globalHighlightCache.put(key, rendered, lexer, lexerName)
+		}
+	} else {
+		lexer := normalizeLexer(detectChromaLexerWithAnalyze(fileName, language, code))
+		lexerName = formatLexerName(lexer.Config().Name)
+		rendered = RenderCodeByLexer(lexer, codeStr)
+	}
 	unsafeLines := UnsafeSplitHighlightedLines(rendered)
 	lines := make([]template.HTML, len(unsafeLines))
 	for idx, lineBytes := range unsafeLines {
