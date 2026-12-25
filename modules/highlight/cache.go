@@ -8,7 +8,10 @@ import (
 	"crypto/sha256"
 	"html/template"
 	"path"
+	"strings"
 	"sync"
+
+	"gitea.dev/modules/util"
 
 	"github.com/alecthomas/chroma/v3"
 )
@@ -57,7 +60,7 @@ func makeHighlightCacheKey(fileName, language, code string) highlightCacheKey {
 		fileName:    fileName,
 		language:    language,
 		mappedLang:  mappedLang,
-		contentHash: sha256.Sum256([]byte(code)),
+		contentHash: sha256.Sum256(util.UnsafeStringToBytes(code)),
 	}
 }
 
@@ -77,7 +80,9 @@ func (c *highlightLRUCache) get(key highlightCacheKey) (template.HTML, chroma.Le
 }
 
 func (c *highlightLRUCache) put(key highlightCacheKey, rendered template.HTML, lexer chroma.Lexer, lexerName string) {
-	entrySize := len(rendered) + len(lexerName) + len(key.fileName) + len(key.language) + 128
+	// Clone so cached strings never alias a caller's []byte or pin spare bytes.Buffer capacity.
+	cloned := template.HTML(strings.Clone(string(rendered)))
+	entrySize := len(cloned) + len(lexerName) + len(key.fileName) + len(key.language) + len(key.mappedLang) + 256
 	if entrySize > c.maxBytes {
 		return
 	}
@@ -89,7 +94,7 @@ func (c *highlightLRUCache) put(key highlightCacheKey, rendered template.HTML, l
 		c.lru.MoveToFront(elem)
 		if entry, ok := elem.Value.(*highlightCacheEntry); ok {
 			c.totalBytes -= entry.sizeBytes
-			entry.rendered = rendered
+			entry.rendered = cloned
 			entry.lexer = lexer
 			entry.lexerName = lexerName
 			entry.sizeBytes = entrySize
@@ -98,7 +103,7 @@ func (c *highlightLRUCache) put(key highlightCacheKey, rendered template.HTML, l
 	} else {
 		entry := &highlightCacheEntry{
 			key:       key,
-			rendered:  rendered,
+			rendered:  cloned,
 			lexer:     lexer,
 			lexerName: lexerName,
 			sizeBytes: entrySize,

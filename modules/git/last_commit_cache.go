@@ -79,6 +79,12 @@ func (c *LastCommitCache) GetCommitByPath(ctx context.Context, entryCommitID Obj
 	return lastCommit, nil
 }
 
+// GetCommitByPathNoCache resolves the last commit touching relpath directly via git log -1,
+// bypassing LastCommitCache (which directory walks may populate differently on merges).
+func (repo *Repository) GetCommitByPathNoCache(ctx context.Context, commitID ObjectID, relpath string) (*Commit, error) {
+	return repo.getCommitByPathWithID(ctx, commitID, relpath)
+}
+
 // CacheCommit will cache the commit from the gitRepository
 func (c *Commit) CacheCommit(ctx context.Context, gitRepo *Repository) error {
 	return c.recursiveCache(ctx, gitRepo, c.Tree(), "", 1)

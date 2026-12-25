@@ -127,14 +127,20 @@ func performBlame(ctx *context.Context, bypassBlameIgnore bool) (*blameResult, e
 	file := ctx.Repo.TreePath
 	objectFormat := ctx.Repo.GetObjectFormat()
 
-	cacheKey, canCache := resolveBlameCacheKey(ctx, gitRepo, commit, file, bypassBlameIgnore)
+	blameCtx, cancel := gocontext.WithTimeout(ctx, git.BlameTimeout)
+	defer cancel()
+
+	cacheKey, canCache := resolveBlameCacheKey(blameCtx, gitRepo, commit, file, bypassBlameIgnore)
+	if blameCtx.Err() != nil {
+		return nil, blameCtx.Err()
+	}
 	if canCache {
 		if cached, ok := globalBlameCache.get(cacheKey); ok {
 			return cached, nil
 		}
 	}
 
-	release, err := acquireBlameSlot(ctx)
+	release, err := acquireBlameSlot(blameCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +153,7 @@ func performBlame(ctx *context.Context, bypassBlameIgnore bool) (*blameResult, e
 		}
 	}
 
-	blameReader, err := git.CreateBlameReader(ctx, objectFormat, repo, gitRepo, commit, file, bypassBlameIgnore)
+	blameReader, err := git.CreateBlameReader(blameCtx, objectFormat, repo, gitRepo, commit, file, bypassBlameIgnore)
 	if err != nil {
 		return nil, err
 	}
@@ -160,9 +166,9 @@ func performBlame(ctx *context.Context, bypassBlameIgnore bool) (*blameResult, e
 	err = blameReader.Close()
 	if err != nil {
 		if len(r.Parts) == 0 && r.UsesIgnoreRevs && !errors.Is(err, gocontext.DeadlineExceeded) {
-			// try again without ignored revs
+			// try again without ignored revs (do not cache fallback in case the failure was transient)
 
-			blameReader, err = git.CreateBlameReader(ctx, objectFormat, repo, gitRepo, commit, file, true)
+			blameReader, err = git.CreateBlameReader(blameCtx, objectFormat, repo, gitRepo, commit, file, true)
 			if err != nil {
 				return nil, err
 			}
@@ -174,13 +180,7 @@ func performBlame(ctx *context.Context, bypassBlameIgnore bool) (*blameResult, e
 				return r, errors.Join(err, blameReader.Close())
 			}
 
-			if err := blameReader.Close(); err != nil {
-				return r, err
-			}
-			if canCache {
-				globalBlameCache.put(cacheKey, r)
-			}
-			return r, nil
+			return r, blameReader.Close()
 		}
 		return r, err
 	}

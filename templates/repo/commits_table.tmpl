@@ -1,7 +1,7 @@
 <div class="ui top attached header flex-left-right">
 	<div class="flex-text-block">
 		{{if or .Commits .IsDiffCompare}}
-			{{if ge .CommitCount 0}}{{.CommitCount}}{{end}}{{/* CommitCount is -1 when "follow rename" */}}
+			{{if ge .CommitCount 0}}{{.CommitCount}}{{end}}{{/* CommitCount is -1 when total count is unknown */}}
 			{{ctx.Locale.Tr "repo.commits.commits"}}
 		{{else if .IsNothingToCompare}}
 			{{ctx.Locale.Tr "repo.commits.nothing_to_compare"}}

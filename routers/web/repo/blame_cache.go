@@ -8,15 +8,16 @@ import (
 	gocontext "context"
 	"runtime"
 	"sync"
+	"time"
 
 	"gitea.dev/modules/git"
 )
 
 const (
 	blameCacheMaxBytes      = 32 * 1024 * 1024
-	blameCacheMaxEntryBytes = 512 * 1024
+	blameCacheMaxEntryBytes = 2 * 1024 * 1024
 	blameCacheMaxParts      = 5000
-	blameIgnoreRevsMaxSize  = 1024 * 1024
+	blameSemWaitTimeout     = 10 * time.Second
 )
 
 type blameCacheKey struct {
@@ -42,7 +43,7 @@ type blameLRUCache struct {
 
 var (
 	globalBlameCache = newBlameLRUCache(blameCacheMaxBytes)
-	blameSem         = make(chan struct{}, max(2, min(8, runtime.GOMAXPROCS(0)/2)))
+	blameSem         = make(chan struct{}, max(4, min(8, runtime.GOMAXPROCS(0)/2)))
 )
 
 func newBlameLRUCache(maxBytes int) *blameLRUCache {
@@ -53,11 +54,11 @@ func newBlameLRUCache(maxBytes int) *blameLRUCache {
 	}
 }
 
-func estimateBlameResultBytes(r *blameResult) int {
+func estimateBlameResultBytes(key blameCacheKey, r *blameResult) int {
 	if r == nil {
 		return 0
 	}
-	size := 128
+	size := 256 + len(key.repoManagedID) + len(key.lastCommitID) + len(key.filePath) + len(key.ignoreRevsState)
 	for _, p := range r.Parts {
 		size += 96 + len(p.Sha) + len(p.PreviousSha) + len(p.PreviousPath)
 		for _, line := range p.Lines {
@@ -86,7 +87,7 @@ func (c *blameLRUCache) put(key blameCacheKey, r *blameResult) {
 	if r == nil || len(r.Parts) > blameCacheMaxParts {
 		return
 	}
-	entrySize := estimateBlameResultBytes(r)
+	entrySize := estimateBlameResultBytes(key, r)
 	if entrySize > blameCacheMaxEntryBytes || entrySize > c.maxBytes {
 		return
 	}
@@ -126,15 +127,21 @@ func resolveBlameCacheKey(ctx gocontext.Context, gitRepo *git.Repository, commit
 	if gitRepo == nil || !gitRepo.IsManaged() || commit == nil {
 		return blameCacheKey{}, false
 	}
-	lastCommit, err := commit.GetCommitByPath(ctx, gitRepo, file)
+	// Bypass LastCommitCache because directory walks can record a side-branch commit dropped in a merge.
+	lastCommit, err := gitRepo.GetCommitByPathNoCache(ctx, commit.ID, file)
 	if err != nil || lastCommit == nil {
 		return blameCacheKey{}, false
 	}
 	ignoreRevsState := ""
 	if bypassBlameIgnore {
 		ignoreRevsState = "-bypass-"
-	} else if blob, err := commit.GetBlobByPath(ctx, gitRepo, ".git-blame-ignore-revs"); err == nil && blob.Size(ctx) <= blameIgnoreRevsMaxSize {
-		ignoreRevsState = blob.ID.String()
+	} else {
+		blob, err := commit.GetBlobByPath(ctx, gitRepo, ".git-blame-ignore-revs")
+		if err == nil {
+			ignoreRevsState = blob.ID.String()
+		} else if !git.IsErrNotExist(err) {
+			return blameCacheKey{}, false
+		}
 	}
 	return blameCacheKey{
 		repoManagedID:   gitRepo.GitRepoManagedID(),
@@ -145,10 +152,12 @@ func resolveBlameCacheKey(ctx gocontext.Context, gitRepo *git.Repository, commit
 }
 
 func acquireBlameSlot(ctx gocontext.Context) (func(), error) {
+	waitCtx, cancel := gocontext.WithTimeout(ctx, blameSemWaitTimeout)
+	defer cancel()
 	select {
 	case blameSem <- struct{}{}:
 		return func() { <-blameSem }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-waitCtx.Done():
+		return nil, waitCtx.Err()
 	}
 }

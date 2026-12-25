@@ -14,7 +14,7 @@ import (
 )
 
 func TestBlameLRUCacheAndSemaphore(t *testing.T) {
-	c := newBlameLRUCache(300)
+	c := newBlameLRUCache(450)
 	k1 := blameCacheKey{repoManagedID: "repo-1", lastCommitID: "aaa", filePath: "a.go"}
 	k2 := blameCacheKey{repoManagedID: "repo-1", lastCommitID: "bbb", filePath: "b.go"}
 	r1 := &blameResult{Parts: []*git.BlamePart{{Sha: "aaa", Lines: []string{"line1"}}}}
