@@ -179,3 +179,23 @@ func TestDetectObjectFormatOverridesCache(t *testing.T) {
 	assert.Equal(t, Sha256ObjectFormat, detected)
 	assert.Equal(t, Sha256ObjectFormat, gitRepo.objectFormatCache)
 }
+
+func TestCatFileBatchPoolEmptyTreeNoHang(t *testing.T) {
+	tmp := t.TempDir()
+	repoPath := filepath.Join(tmp, "empty-tree.git")
+	t.Cleanup(func() { EvictCatFilePool(repoPath) })
+
+	repo := gitrepo.RepositoryManaged("test-pool-empty-tree", repoPath)
+	require.NoError(t, InitRepository(t.Context(), repo, "sha1", "main"))
+	require.NoError(t, ForceFastImport(t.Context(), repo, []FastImportCommand{{Ref: "refs/heads/main", Message: "empty"}}))
+
+	batch, err := NewBatch(t.Context(), repo, nil)
+	require.NoError(t, err)
+	// Empty tree SHA-1: 4b825dc642cb6eb9a060e54bf8d69288fbee4904 (size 0 + trailing LF).
+	info, rd, err := batch.QueryContent("4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+	require.NoError(t, err)
+	assert.Zero(t, info.Size)
+	_, err = rd.Discard(1)
+	require.NoError(t, err)
+	batch.Close()
+}

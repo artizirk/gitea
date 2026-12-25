@@ -19,6 +19,7 @@ import (
 	repo_model "gitea.dev/models/repo"
 	secret_model "gitea.dev/models/secret"
 	user_model "gitea.dev/models/user"
+	"gitea.dev/modules/git"
 	"gitea.dev/modules/git/gitrepo"
 	issue_indexer "gitea.dev/modules/indexer/issues"
 	"gitea.dev/modules/storage"
@@ -110,6 +111,7 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 	// Note: There are something just cannot be roll back,
 	//	so just keep error logs of those operations.
 	path := gitrepo.UserLocalPath(org.Name)
+	git.EvictCatFilePoolPrefix(path)
 
 	if err := util.RemoveAllWithRetry(path); err != nil {
 		return fmt.Errorf("failed to RemoveAll %s: %w", path, err)

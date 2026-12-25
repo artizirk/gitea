@@ -41,31 +41,39 @@ func MaintainRepository(ctx context.Context, repo RepositoryFacade, eager bool) 
 		return changed, err
 	}
 
-	run := func(cmd *gitcmd.Command) error {
+	run := func(cmd *gitcmd.Command) (skipped bool, err error) {
 		changed = true
-		if err := cmd.WithRepo(repo).RunWithStderr(ctx); err != nil && !gitcmd.IsStderr(err, gitcmd.StderrGcAlreadyRunning) {
-			return err
+		if err := cmd.WithRepo(repo).RunWithStderr(ctx); err != nil {
+			if gitcmd.IsStderr(err, gitcmd.StderrGcAlreadyRunning) {
+				return true, nil
+			}
+			return false, err
 		}
-		return nil
+		return false, nil
 	}
 	if eager || stats.needsFullRepack() {
 		EvictCatFilePool(repoPath)
+		defer EvictCatFilePool(repoPath)
 		timestampErr := os.WriteFile(filepath.Join(repoPath, fullRepackTimestampFile), nil, 0o644) // before "git gc" runs, so a failing one waits for the next period like in Gitaly
-		err = run(gitcmd.NewCommand("gc").AddArguments(gitcmd.ToTrustedCmdArgs(setting.Git.GCArgs)...))
-		if err == nil {
+		skipped, gcErr := run(gitcmd.NewCommand("gc").AddArguments(gitcmd.ToTrustedCmdArgs(setting.Git.GCArgs)...))
+		if gcErr == nil && !skipped {
 			// Full write (without --split) ensures legacy filterless commit-graphs gain changed-path Bloom filters.
-			err = run(gitcmd.NewCommand("commit-graph", "write", "--reachable", "--changed-paths"))
+			_, gcErr = run(gitcmd.NewCommand("commit-graph", "write", "--reachable", "--changed-paths"))
 		}
-		return true, errors.Join(timestampErr, err)
+		return true, errors.Join(timestampErr, gcErr)
 	}
 	if stats.needsGeometricRepack() {
 		EvictCatFilePool(repoPath)
-		if err = run(gitcmd.NewCommand("repack", "-d", "-l", "--geometric=2", "--write-midx", "--no-write-bitmap-index")); err == nil {
-			err = run(gitcmd.NewCommand("commit-graph", "write", "--reachable", "--changed-paths", "--split"))
+		defer EvictCatFilePool(repoPath)
+		if skipped, repackErr := run(gitcmd.NewCommand("repack", "-d", "-l", "--geometric=2", "--write-midx", "--no-write-bitmap-index")); repackErr != nil {
+			err = repackErr
+		} else if !skipped {
+			_, err = run(gitcmd.NewCommand("commit-graph", "write", "--reachable", "--changed-paths", "--split"))
 		}
 	}
 	if stats.needsRefPacking() {
-		err = errors.Join(err, run(gitcmd.NewCommand("pack-refs", "--all")))
+		_, packRefsErr := run(gitcmd.NewCommand("pack-refs", "--all"))
+		err = errors.Join(err, packRefsErr)
 	}
 	return changed, err
 }

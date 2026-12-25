@@ -24,6 +24,7 @@ func IsRepositoryExist(ctx context.Context, repo RepositoryFacade) (bool, error)
 func DeleteRepository(ctx context.Context, repo RepositoryFacade) error {
 	repoPath := gitrepo.RepoLocalPath(repo)
 	EvictCatFilePool(repoPath)
+	defer EvictCatFilePool(repoPath)
 	return util.RemoveAllWithRetry(repoPath)
 }
 

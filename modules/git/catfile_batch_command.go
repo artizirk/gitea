@@ -51,9 +51,9 @@ func (r *countingBufferedReader) ReadBytes(delim byte) ([]byte, error) {
 	return b, err
 }
 
-// consumeTrailingLF discards the single trailing LF if callers read exactly info.Size bytes.
+// isDrained discards the single trailing LF only if it is already buffered, so it never blocks on the pipe.
 func (r *countingBufferedReader) isDrained() bool {
-	if r.remaining == 1 {
+	if r.remaining == 1 && r.Buffered() > 0 {
 		if peek, err := r.Peek(1); err == nil && len(peek) == 1 && peek[0] == '\n' {
 			_, err = r.Discard(1)
 			return err == nil && r.remaining == 0
@@ -165,8 +165,13 @@ func (b *catFileBatchCommand) closeWithPolicy(allowPool bool) {
 	if b.batch == nil {
 		return
 	}
-	b.checkActiveReader()
 	canPool := allowPool && b.pooled && !b.tainted && b.ctx.Err() == nil
+	if canPool {
+		b.checkActiveReader()
+		canPool = !b.tainted
+	} else {
+		b.activeReader = nil
+	}
 	if b.cancelStop != nil {
 		if !b.cancelStop() {
 			canPool = false

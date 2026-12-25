@@ -76,7 +76,7 @@ func findLFSFileFunc(ctx context.Context, repo *git.Repository, objectID git.Obj
 					return nil, err
 				}
 
-				if info, _, err = batch.QueryContent(curCommit.TreeID.String()); err != nil {
+				if info, batchReader, err = batch.QueryContent(curCommit.TreeID.String()); err != nil {
 					return nil, err
 				}
 				curPath = ""
@@ -106,7 +106,7 @@ func findLFSFileFunc(ctx context.Context, repo *git.Repository, objectID git.Obj
 					return nil, err
 				}
 				if len(trees) > 0 {
-					info, _, err = batch.QueryContent(trees[len(trees)-1])
+					info, batchReader, err = batch.QueryContent(trees[len(trees)-1])
 					if err != nil {
 						return nil, err
 					}

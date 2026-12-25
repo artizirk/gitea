@@ -102,7 +102,7 @@ func CheckAttributes(ctx context.Context, gitRepo *git.Repository, treeish strin
 }
 
 func buildCheckAttrCacheKey(ctx context.Context, gitRepo *git.Repository, treeish string, opts CheckAttributeOpts) (string, bool) {
-	if !gitRepo.IsManaged() || len(opts.Filenames) == 0 || len(opts.Filenames) > 8 || cache.GetCache() == nil {
+	if !gitRepo.IsManaged() || len(opts.Filenames) == 0 || len(opts.Filenames) > 8 || setting.CacheService.TTL <= 0 || cache.GetCache() == nil {
 		return "", false
 	}
 	objFmt, err := gitRepo.GetObjectFormat(ctx)

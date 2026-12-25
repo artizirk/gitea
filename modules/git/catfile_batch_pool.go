@@ -24,12 +24,16 @@ const (
 )
 
 type pooledCatFileEntry struct {
-	repoPath   string
-	dirInfo    os.FileInfo
-	batch      *catFileBatchCommunicator
-	createdAt  time.Time
-	lastUsed   time.Time
-	generation uint64
+	repoPath  string
+	dirInfo   os.FileInfo
+	batch     *catFileBatchCommunicator
+	createdAt time.Time
+	lastUsed  time.Time
+}
+
+type evictionRecord struct {
+	gen uint64
+	at  time.Time
 }
 
 type catFileBatchPool struct {
@@ -37,7 +41,7 @@ type catFileBatchPool struct {
 	lru              *list.List // front = most recently used
 	byRepo           map[string][]*list.Element
 	generation       uint64
-	evictedGenByRepo map[string]uint64
+	evictedGenByRepo map[string]evictionRecord
 	globalEvictedGen uint64
 	reaperActive     bool
 }
@@ -45,7 +49,7 @@ type catFileBatchPool struct {
 var globalCatFilePool = &catFileBatchPool{
 	lru:              list.New(),
 	byRepo:           make(map[string][]*list.Element),
-	evictedGenByRepo: make(map[string]uint64),
+	evictedGenByRepo: make(map[string]evictionRecord),
 }
 
 func isPoolableRepo(repo RepositoryFacade) bool {
@@ -107,19 +111,18 @@ func (p *catFileBatchPool) put(repo RepositoryFacade, batch *catFileBatchCommuni
 	var toClose []*catFileBatchCommunicator
 
 	p.mu.Lock()
-	if checkoutGen < p.globalEvictedGen || checkoutGen < p.evictedGenByRepo[repoPath] {
+	if checkoutGen < p.globalEvictedGen || checkoutGen < p.evictedGenByRepo[repoPath].gen {
 		p.mu.Unlock()
 		batch.Close()
 		return
 	}
 
 	entry := &pooledCatFileEntry{
-		repoPath:   repoPath,
-		dirInfo:    dirInfo,
-		batch:      batch,
-		createdAt:  createdAt,
-		lastUsed:   time.Now(),
-		generation: checkoutGen,
+		repoPath:  repoPath,
+		dirInfo:   dirInfo,
+		batch:     batch,
+		createdAt: createdAt,
+		lastUsed:  time.Now(),
 	}
 	elem := p.lru.PushFront(entry)
 	p.byRepo[repoPath] = append(p.byRepo[repoPath], elem)
@@ -155,7 +158,7 @@ func EvictCatFilePool(repoPath string) {
 
 	globalCatFilePool.mu.Lock()
 	globalCatFilePool.generation++
-	globalCatFilePool.evictedGenByRepo[repoPath] = globalCatFilePool.generation
+	globalCatFilePool.evictedGenByRepo[repoPath] = evictionRecord{gen: globalCatFilePool.generation, at: time.Now()}
 	for elems := globalCatFilePool.byRepo[repoPath]; len(elems) > 0; elems = globalCatFilePool.byRepo[repoPath] {
 		if e := globalCatFilePool.removeElemLocked(elems[0]); e != nil {
 			toClose = append(toClose, e.batch)
@@ -232,6 +235,11 @@ func (p *catFileBatchPool) reapLoop() {
 				toClose = append(toClose, entry.batch)
 			}
 			elem = prev
+		}
+		for path, rec := range p.evictedGenByRepo {
+			if now.Sub(rec.at) >= catFilePoolMaxAge {
+				delete(p.evictedGenByRepo, path)
+			}
 		}
 		if p.lru.Len() == 0 {
 			p.reaperActive = false
